@@ -45,22 +45,28 @@ The robot combines black-line tracking and obstacle detection to navigate a pred
 
 
 
+
 ## 📸 Project Gallery
 
 <p align="center">
   <img src="./miloud-robot.jpeg"
        alt="MILOUD autonomous robot prototype"
        width="48%">
+
   <img src="./miloud-test.jpeg"
-       alt="MILOUD during line-following and obstacle detection testing"
+       alt="MILOUD during testing"
        width="48%">
+</p>
+
+<p align="center">
+  <img src="./milouud_robot.jpeg"
+       alt="MILOUD robot with Arduino Uno, motor driver and sensors"
+       width="55%">
 </p>
 
 <p align="center">
   <em>MILOUD — Autonomous Line-Following and Obstacle-Detection Robot based on Arduino Uno.</em>
 </p>
-
-
 
 ## 👩‍💻 Developer
 
