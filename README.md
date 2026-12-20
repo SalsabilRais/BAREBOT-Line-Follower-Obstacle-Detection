@@ -17,11 +17,11 @@ The robot combines black-line tracking and obstacle detection to navigate a pred
 ## ⚙️ Hardware Components
 
 - Arduino Uno
-- Motor driver: [Insert exact model]
+- Motor driver: L289N
 - DC geared motors
 - Four-wheel robot chassis
-- Line-tracking sensors: [Insert exact model]
-- Obstacle detection sensor: [Insert exact model]
+- Line-tracking sensors: IR sensor
+- Obstacle detection sensor:HC-SR04
 - Battery power supply
 - Breadboard and connecting wires
 
