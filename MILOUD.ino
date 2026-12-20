@@ -1,7 +1,5 @@
 #include <Servo.h>
 // ==========================================
-// 1. RÉGLAGES COMPÉTITION (CONTOURNEMENT EN BIAIS)
-// ==========================================
 const int ETAT_NOIR          = HIGH; // 1 sur le noir, 0 sur le blanc 
 const int VITESSE_LIGNE      = 95;   // Vitesse en ligne droite
 const int VITESSE_VIRAGE     = 215;  // Couple élevé pour éviter de caler sur carrelage
