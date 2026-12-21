@@ -1,218 +1,372 @@
-#include <Servo.h>
+#define F_CPU 16000000UL
+#include <avr/io.h>
+#include <avr/interrupt.h>
+#include <util/delay.h>
+#include <stdbool.h>
+
 // ==========================================
-const int ETAT_NOIR          = HIGH; // 1 sur le noir, 0 sur le blanc 
-const int VITESSE_LIGNE      = 95;   // Vitesse en ligne droite
-const int VITESSE_VIRAGE     = 215;  // Couple élevé pour éviter de caler sur carrelage
-const int VITESSE_RECHERCHE  = 95;   // Approche lente pour attraper la ligne noire
-const int SEUIL_OBSTACLE     = 28;   // Arrêt devant l'obstacle à <= 28 cm
-const int SEUIL_COTE_LIBRE   = 25;   // Espace minimal libre sur le côté (en cm)
-const int TEMPS_PIVOT_30     = 260;  // Angle de départ pour s'écarter
-const int TEMPS_ECART_BIAIS  = 650;  // Avance en biais pour dégager l'obstacle
-const int TEMPS_DEPASSEMENT  = 650;  // Avance parallèle pour dépasser l'obstacle
-const int TEMPS_RETOUR_ANGLE = 420;  // Angle plus grand pour revenir franchement vers la ligne
-const int TEMPS_REALIGNEMENT = 180;  // Petit redressement final sur la ligne
+// 1. RÉGLAGES COMPÉTITION (VERSIONS FINALES)
 // ==========================================
-// 2. BRANCHEMENTS
+#define ETAT_NOIR          1     // 1 sur le noir, 0 sur le blanc (passe à 0 si inversé)
+#define VITESSE_LIGNE      80    // Vitesse en ligne droite (moins d'inertie sur le carrelage)
+#define VITESSE_VIRAGE     230   // Couple élevé pour mordre les virages secs
+#define VITESSE_RECHERCHE  85    // Approche lente pour rattraper la ligne
+#define SEUIL_OBSTACLE     20    // Arrêt devant l'obstacle à <= 20 cm
+#define SEUIL_COTE_LIBRE   25    // Espace minimal libre sur le côté (cm)
+
+// Temps de contournement calibrés
+#define TEMPS_PIVOT_30     340   // ms (pivot de départ vers le côté libre)
+#define TEMPS_ECART_BIAIS  980   // ms (s'écarter en biais avec marge latérale)
+#define TEMPS_DEPASSEMENT  1350  // ms (longer l'obstacle + 1~2 cm de sécurité)
+#define TEMPS_RETOUR_ANGLE 280   // ms (angle doux ~45° pour revenir vers la ligne)
+#define TEMPS_REALIGNEMENT 260   // ms (redressement franc dans l'axe une fois la ligne touchée)
+
 // ==========================================
-const int ENA = 11, IN1 = 10, IN2 = 9; // Moteurs Gauche
-const int ENB = 3,  IN3 = 6,  IN4 = 5; // Moteurs Droite
-const int IR_GAUCHE  = 4;
-const int IR_DROIT   = 2;
-const int TRIG_PIN   = A0;
-const int ECHO_PIN   = A1;
-Servo servoTete;
-const int SERVO_PIN  = A2;
-const int BOUTON_PIN = 12;
-const int LED_BLEUE  = 8;
+// 2. DÉFINITION DES BROCHES (REGISTRES AVR)
+// ==========================================
+#define ENA_PIN    PB3  // D11 (OC2A)
+#define IN1_PIN    PB2  // D10
+#define IN2_PIN    PB1  // D9
+
+#define ENB_PIN    PD3  // D3  (OC2B)
+#define IN3_PIN    PD6  // D6
+#define IN4_PIN    PD5  // D5
+
+#define IR_G_PIN   PD4  // D4
+#define IR_D_PIN   PD2  // D2
+
+#define TRIG_PIN   PC0  // A0
+#define ECHO_PIN   PC1  // A1
+#define SERVO_PIN  PC2  // A2
+
+#define BOUTON_PIN PB4  // D12
+#define LED_PIN    PB0  // D8
+
+// ==========================================
+// 3. VARIABLES GLOBALES
+// ==========================================
+volatile unsigned long compteur_ms = 0;
+volatile unsigned int servo_impulsion_us = 1500; // 90° au démarrage
+volatile bool servo_etat_haut = false;
+
 bool robotActif = false;
-bool dernierEtatBouton = HIGH;
+bool dernierEtatBouton = true; // HIGH (pull-up interne)
 unsigned long dernierPing = 0;
-void setup() {
-  pinMode(ENA, OUTPUT); pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
-  pinMode(ENB, OUTPUT); pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
-  pinMode(IR_GAUCHE, INPUT);
-  pinMode(IR_DROIT, INPUT);
-  pinMode(TRIG_PIN, OUTPUT);
-  pinMode(ECHO_PIN, INPUT);
-  pinMode(BOUTON_PIN, INPUT_PULLUP);
-  pinMode(LED_BLEUE, OUTPUT);
-  digitalWrite(LED_BLEUE, LOW);
-  servoTete.attach(SERVO_PIN);
-  servoTete.write(90); // Centre
-  stopper();
+
+// Prototypes
+void init_materiel(void);
+void servo_ecrire_angle(unsigned char angle);
+unsigned long millis_avr(void);
+long mesurerDistance(void);
+long mesurerDistanceFiable(void);
+bool attendre(unsigned long ms);
+bool boutonAppuye(void);
+void gererObstacle(void);
+void contournerObstacle(bool parLaDroite);
+void avancer(unsigned char v);
+void pivoterDroite(unsigned char v);
+void pivoterGauche(unsigned char v);
+void stopper(void);
+
+// ==========================================
+// 4. ROUTINES D'INTERRUPTION (ISR)
+// ==========================================
+
+// Timer0 en mode CTC : déclenché toutes les 1 ms
+ISR(TIMER0_COMPA_vect) {
+    compteur_ms++;
 }
-void loop() {
-  // 1. Bouton Marche / Arrêt
-  if (boutonAppuye()) {
-    robotActif = !robotActif;
-    digitalWrite(LED_BLEUE, robotActif ? HIGH : LOW);
-    if (!robotActif) {
-      stopper();
-      servoTete.write(90);
+
+// Timer1 en mode CTC : génère le signal PWM 50 Hz du servomoteur sur PC2
+// Prescaler = 8 => 1 tick = 0,5 µs (2 ticks = 1 µs)
+ISR(TIMER1_COMPA_vect) {
+    if (!servo_etat_haut) {
+        PORTC |= (1 << SERVO_PIN);           // Début de l'impulsion (HIGH)
+        OCR1A = (servo_impulsion_us * 2) - 1;
+        servo_etat_haut = true;
+    } else {
+        PORTC &= ~(1 << SERVO_PIN);          // Fin de l'impulsion (LOW)
+        OCR1A = ((20000 - servo_impulsion_us) * 2) - 1;
+        servo_etat_haut = false;
     }
-    delay(250);
-  }
-  if (!robotActif) {
+}
+
+// ==========================================
+// 5. INITIALISATION DU MATÉRIEL
+// ==========================================
+void init_materiel(void) {
+    // --- Ports E/S ---
+    DDRB |= (1 << ENA_PIN) | (1 << IN1_PIN) | (1 << IN2_PIN) | (1 << LED_PIN);
+    DDRB &= ~(1 << BOUTON_PIN);
+    PORTB |= (1 << BOUTON_PIN);   // Pull-up interne sur le bouton (D12)
+    PORTB &= ~(1 << LED_PIN);     // LED bleue éteinte au départ
+
+    DDRD |= (1 << ENB_PIN) | (1 << IN3_PIN) | (1 << IN4_PIN);
+    DDRD &= ~((1 << IR_G_PIN) | (1 << IR_D_PIN));
+
+    DDRC |= (1 << TRIG_PIN) | (1 << SERVO_PIN);
+    DDRC &= ~(1 << ECHO_PIN);
+
+    // --- Timer0 : Mode CTC pour 1 ms (F_CPU = 16 MHz, Prescaler = 64) ---
+    TCCR0A = (1 << WGM01);
+    TCCR0B = (1 << CS01) | (1 << CS00);
+    OCR0A = 249;
+    TIMSK0 = (1 << OCIE0A);
+
+    // --- Timer1 : Mode CTC pour le servomoteur (Prescaler = 8 => 0,5 µs/tick) ---
+    TCCR1A = 0;
+    TCCR1B = (1 << WGM12) | (1 << CS11);
+    OCR1A = 1000;
+    TIMSK1 = (1 << OCIE1A);
+
+    // --- Timer2 : Fast PWM sur OC2A (PB3/D11) et OC2B (PD3/D3), non inversé ---
+    TCCR2A = (1 << COM2A1) | (1 << COM2B1) | (1 << WGM21) | (1 << WGM20);
+    TCCR2B = (1 << CS22);
+    OCR2A = 0;
+    OCR2B = 0;
+
+    sei(); // Autoriser globalement les interruptions
+
+    servo_ecrire_angle(90);
     stopper();
-    return;
-  }
-  // 2. Vérification d'obstacle rapide (toutes les 80 ms)
-  if (millis() - dernierPing >= 80) {
-    dernierPing = millis();
-    long dist = mesurerDistance();
-    if (dist > 0 && dist <= SEUIL_OBSTACLE) {
-      gererObstacle();
-      return;
+}
+
+// ==========================================
+// 6. BOUCLE PRINCIPALE
+// ==========================================
+int main(void) {
+    init_materiel();
+
+    while (1) {
+        // 1. Bouton Marche / Arrêt
+        if (boutonAppuye()) {
+            robotActif = !robotActif;
+            if (robotActif) {
+                PORTB |= (1 << LED_PIN);
+            } else {
+                PORTB &= ~(1 << LED_PIN);
+                stopper();
+                servo_ecrire_angle(90);
+            }
+            _delay_ms(250);
+        }
+
+        if (!robotActif) {
+            stopper();
+            continue;
+        }
+
+        // 2. Vérification d'obstacle rapide (toutes les 40 ms)
+        if (millis_avr() - dernierPing >= 40) {
+            dernierPing = millis_avr();
+            long dist = mesurerDistance();
+            if (dist > 0 && dist <= SEUIL_OBSTACLE) {
+                stopper(); // Freinage immédiat avant tout clignotement ou mouvement du servo
+                gererObstacle();
+                continue;
+            }
+        }
+
+        // 3. Suivi de ligne noire (IR encadrant la ligne)
+        bool gNoir = (((PIND >> IR_G_PIN) & 1) == ETAT_NOIR);
+        bool dNoir = (((PIND >> IR_D_PIN) & 1) == ETAT_NOIR);
+
+        if (!gNoir && !dNoir) {
+            avancer(VITESSE_LIGNE);        // 0 | 0 -> tout droit
+        } else if (gNoir && !dNoir) {
+            pivoterGauche(VITESSE_VIRAGE); // 1 | 0 -> tourne à gauche
+        } else if (!gNoir && dNoir) {
+            pivoterDroite(VITESSE_VIRAGE); // 0 | 1 -> tourne à droite
+        } else {
+            avancer(VITESSE_RECHERCHE);    // 1 | 1 -> avance doucement
+        }
     }
-  }
-  // 3. Suivi de ligne noire (IR encadrant la ligne)
-  bool gNoir = (digitalRead(IR_GAUCHE) == ETAT_NOIR);
-  bool dNoir = (digitalRead(IR_DROIT)  == ETAT_NOIR);
-  if (!gNoir && !dNoir) {
-    avancer(VITESSE_LIGNE);        // 0 | 0 -> tout droit
-  } else if (gNoir && !dNoir) {
-    pivoterGauche(VITESSE_VIRAGE); // 1 | 0 -> tourne à gauche
-  } else if (!gNoir && dNoir) {
-    pivoterDroite(VITESSE_VIRAGE); // 0 | 1 -> tourne à droite
-  } else {
-    avancer(VITESSE_RECHERCHE);    // 1 | 1 -> avance doucement
-  }
+    return 0;
 }
+
 // ==========================================
-// GESTION DE L'OBSTACLE : DROITE -> SINON GAUCHE -> SINON STOP
+// 7. GESTION DE L'OBSTACLE : DROITE -> GAUCHE -> STOP
 // ==========================================
-void gererObstacle() {
-  stopper();
-  // Clignotement rapide LED bleue = obstacle confirmé
-  for (int i = 0; i < 2; i++) {
-    digitalWrite(LED_BLEUE, LOW);  delay(100);
-    digitalWrite(LED_BLEUE, HIGH); delay(100);
-  }
-  // 1. Balayage à DROITE (20° pour préserver le servo SG90)
-  servoTete.write(20);
-  delay(450);
-  long distDroite = mesurerDistanceFiable();
-  if (distDroite > SEUIL_COTE_LIBRE) {
-    servoTete.write(90);
-    delay(300);
-    contournerObstacle(true);
-    return;
-  }
-  // 2. Droite occupée -> Balayage à GAUCHE (160°)
-  servoTete.write(160);
-  delay(650);
-  long distGauche = mesurerDistanceFiable();
-  servoTete.write(90);
-  delay(350);
-  if (distGauche > SEUIL_COTE_LIBRE) {
-    contournerObstacle(false);
-  } else {
-    // 3. Droite ET gauche occupées -> Arrêt
+void gererObstacle(void) {
     stopper();
-    robotActif = false;
-    digitalWrite(LED_BLEUE, LOW);
-  }
+    // Clignotement rapide LED bleue = obstacle confirmé
+    for (int i = 0; i < 2; i++) {
+        PORTB &= ~(1 << LED_PIN); _delay_ms(100);
+        PORTB |=  (1 << LED_PIN); _delay_ms(100);
+    }
+
+    // 1. Balayage à DROITE (20°)
+    servo_ecrire_angle(20);
+    _delay_ms(450);
+    long distDroite = mesurerDistanceFiable();
+    if (distDroite > SEUIL_COTE_LIBRE) {
+        servo_ecrire_angle(90);
+        _delay_ms(300);
+        contournerObstacle(true);
+        return;
+    }
+
+    // 2. Droite occupée -> Balayage à GAUCHE (160°)
+    servo_ecrire_angle(160);
+    _delay_ms(650);
+    long distGauche = mesurerDistanceFiable();
+    servo_ecrire_angle(90);
+    _delay_ms(350);
+
+    if (distGauche > SEUIL_COTE_LIBRE) {
+        contournerObstacle(false);
+    } else {
+        // 3. Droite ET gauche occupées -> Arrêt définitif
+        stopper();
+        robotActif = false;
+        PORTB &= ~(1 << LED_PIN);
+    }
 }
+
 // ==========================================
-// CONTOURNEMENT (true = DROITE, false = GAUCHE)
+// 8. CONTOURNEMENT (true = DROITE, false = GAUCHE)
 // ==========================================
 void contournerObstacle(bool parLaDroite) {
-  // 1. Pivot de départ vers le côté libre
-  if (parLaDroite) pivoterDroite(VITESSE_VIRAGE);
-  else             pivoterGauche(VITESSE_VIRAGE);
-  if (!attendre(TEMPS_PIVOT_30)) return;
- // 2. Avancer en biais pour dégager l'obstacle
-  avancer(VITESSE_LIGNE);
-  if (!attendre(TEMPS_ECART_BIAIS)) return;
-  // 3. Pivot dans le sens opposé (parallèle à la piste)
-  if (parLaDroite) pivoterGauche(VITESSE_VIRAGE);
-  else             pivoterDroite(VITESSE_VIRAGE);
-  if (!attendre(TEMPS_PIVOT_30)) return;
-  // 4. Avancer pour dépasser l'obstacle
-  avancer(VITESSE_LIGNE);
-  if (!attendre(TEMPS_DEPASSEMENT)) return;
-  // 5. Pivot PLUS GRAND vers la ligne noire pour être sûr de la retrouver
-  if (parLaDroite) pivoterGauche(VITESSE_VIRAGE);
-  else             pivoterDroite(VITESSE_VIRAGE);
-  if (!attendre(TEMPS_RETOUR_ANGLE)) return;
-  // 6. Recherche active de la ligne noire (max 2,5 secondes)
-  unsigned long debutRecherche = millis();
-  while (millis() - debutRecherche < 2500) {
-    if (boutonAppuye()) {
-      robotActif = false;
-      digitalWrite(LED_BLEUE, LOW);
-      stopper();
-      return;
+    // 1. Pivot de départ vers le côté libre
+    if (parLaDroite) pivoterDroite(VITESSE_VIRAGE);
+    else             pivoterGauche(VITESSE_VIRAGE);
+    if (!attendre(TEMPS_PIVOT_30)) return;
+
+    // 2. S'écarter en biais pour dégager complètement l'obstacle
+    avancer(VITESSE_LIGNE);
+    if (!attendre(TEMPS_ECART_BIAIS)) return;
+
+    // 3. Pivot dans le sens opposé (parallèle à la piste)
+    if (parLaDroite) pivoterGauche(VITESSE_VIRAGE);
+    else             pivoterDroite(VITESSE_VIRAGE);
+    if (!attendre(TEMPS_PIVOT_30)) return;
+
+    // 4. Avancer plus longtemps pour vraiment dépasser l'obstacle
+    avancer(VITESSE_LIGNE);
+    if (!attendre(TEMPS_DEPASSEMENT)) return;
+
+    // 5. Pivot doux vers la ligne noire
+    if (parLaDroite) pivoterGauche(VITESSE_VIRAGE);
+    else             pivoterDroite(VITESSE_VIRAGE);
+    if (!attendre(TEMPS_RETOUR_ANGLE)) return;
+
+    // 6. Recherche active de la ligne noire (max 3,5 s)
+    unsigned long debutRecherche = millis_avr();
+    while (millis_avr() - debutRecherche < 3500) {
+        if (boutonAppuye()) {
+            robotActif = false;
+            PORTB &= ~(1 << LED_PIN);
+            stopper();
+            return;
+        }
+        bool gNoir = (((PIND >> IR_G_PIN) & 1) == ETAT_NOIR);
+        bool dNoir = (((PIND >> IR_D_PIN) & 1) == ETAT_NOIR);
+        if (gNoir || dNoir) {
+            break;
+        }
+        avancer(VITESSE_RECHERCHE);
+        _delay_ms(5);
     }
-    if (digitalRead(IR_GAUCHE) == ETAT_NOIR || digitalRead(IR_DROIT) == ETAT_NOIR) {
-      break;
+
+    // 7. Ligne retrouvée -> Redressement dans l'axe
+    stopper();
+    _delay_ms(80);
+    if (parLaDroite) pivoterDroite(VITESSE_VIRAGE);
+    else             pivoterGauche(VITESSE_VIRAGE);
+    attendre(TEMPS_REALIGNEMENT);
+    stopper();
+}
+
+// ==========================================
+// 9. FONCTIONS UTILITAIRES
+// ==========================================
+unsigned long millis_avr(void) {
+    unsigned long m;
+    cli();
+    m = compteur_ms;
+    sei();
+    return m;
+}
+
+void servo_ecrire_angle(unsigned char angle) {
+    if (angle > 180) angle = 180;
+    unsigned int us = 544 + ((unsigned long)angle * (2400 - 544)) / 180;
+    cli();
+    servo_impulsion_us = us;
+    sei();
+}
+
+// Mesure HC-SR04 avec timeout court de 8 ms
+long mesurerDistance(void) {
+    PORTC &= ~(1 << TRIG_PIN);
+    _delay_us(4);
+    PORTC |= (1 << TRIG_PIN);
+    _delay_us(10);
+    PORTC &= ~(1 << TRIG_PIN);
+
+    unsigned long t = 0;
+    while (!(PINC & (1 << ECHO_PIN))) {
+        _delay_us(1);
+        if (++t >= 8000) return 999;
     }
-    avancer(VITESSE_RECHERCHE);
-    delay(5);
-  }
-  // 7. Ligne retrouvée -> Petit redressement dans l'axe de la ligne
-  stopper();
-  delay(60);
-  if (parLaDroite) pivoterDroite(VITESSE_VIRAGE);
-  else             pivoterGauche(VITESSE_VIRAGE);
-  attendre(TEMPS_REALIGNEMENT);
-  stopper();
+
+    unsigned long duree = 0;
+    while (PINC & (1 << ECHO_PIN)) {
+        _delay_us(1);
+        if (++duree >= 8000) return 999;
+    }
+
+    return (long)(duree * 0.034 / 2);
 }
-// ==========================================
-// FONCTIONS UTILITAIRES
-// ==========================================
-long mesurerDistance() {
-  digitalWrite(TRIG_PIN, LOW);
-  delayMicroseconds(4);
-  digitalWrite(TRIG_PIN, HIGH);
-  delayMicroseconds(10);
-  digitalWrite(TRIG_PIN, LOW);
-  long duree = pulseIn(ECHO_PIN, HIGH, 8000);
-  if (duree == 0) return 999;
-  return duree * 0.034 / 2;
+
+long mesurerDistanceFiable(void) {
+    long a = mesurerDistance(); _delay_ms(15);
+    long b = mesurerDistance(); _delay_ms(15);
+    long c = mesurerDistance();
+    if ((a <= b && b <= c) || (c <= b && b <= a)) return b;
+    if ((b <= a && a <= c) || (c <= a && a <= b)) return a;
+    return c;
 }
-long mesurerDistanceFiable() {
-  long a = mesurerDistance(); delay(15);
-  long b = mesurerDistance(); delay(15);
-  long c = mesurerDistance();
-  if ((a <= b && b <= c) || (c <= b && b <= a)) return b;
-  if ((b <= a && a <= c) || (c <= a && a <= b)) return a;
-  return c;
-}
+
 bool attendre(unsigned long ms) {
-  unsigned long debut = millis();
-  while (millis() - debut < ms) {
-    if (boutonAppuye()) {
-      robotActif = false;
-      digitalWrite(LED_BLEUE, LOW);
-      stopper();
-      return false;
+    unsigned long debut = millis_avr();
+    while (millis_avr() - debut < ms) {
+        if (boutonAppuye()) {
+            robotActif = false;
+            PORTB &= ~(1 << LED_PIN);
+            stopper();
+            return false;
+        }
+        _delay_ms(5);
     }
-    delay(5);
-  }
-  stopper();
-  delay(80);
-  return true;
+    stopper();
+    _delay_ms(80);
+    return true;
 }
-bool boutonAppuye() {
-  bool etat = digitalRead(BOUTON_PIN);
-  bool appui = (etat == LOW && dernierEtatBouton == HIGH);
-  dernierEtatBouton = etat;
-  return appui;
+
+bool boutonAppuye(void) {
+    bool etat = ((PINB & (1 << BOUTON_PIN)) != 0);
+    bool appui = (!etat && dernierEtatBouton);
+    dernierEtatBouton = etat;
+    return appui;
 }
-void avancer(int v) {
-  digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW); analogWrite(ENA, v);
-  digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW); analogWrite(ENB, v);
+
+void avancer(unsigned char v) {
+    PORTB |=  (1 << IN1_PIN); PORTB &= ~(1 << IN2_PIN); OCR2A = v;
+    PORTD |=  (1 << IN3_PIN); PORTD &= ~(1 << IN4_PIN); OCR2B = v;
 }
-void pivoterDroite(int v) {
-  digitalWrite(IN1, HIGH); digitalWrite(IN2, LOW); analogWrite(ENA, v);
-  digitalWrite(IN3, LOW);  digitalWrite(IN4, HIGH); analogWrite(ENB, v);
+
+void pivoterDroite(unsigned char v) {
+    PORTB |=  (1 << IN1_PIN); PORTB &= ~(1 << IN2_PIN); OCR2A = v;
+    PORTD &= ~(1 << IN3_PIN); PORTD |=  (1 << IN4_PIN); OCR2B = v;
 }
-void pivoterGauche(int v) {
-  digitalWrite(IN1, LOW);  digitalWrite(IN2, HIGH); analogWrite(ENA, v);
-  digitalWrite(IN3, HIGH); digitalWrite(IN4, LOW); analogWrite(ENB, v);
+
+void pivoterGauche(unsigned char v) {
+    PORTB &= ~(1 << IN1_PIN); PORTB |=  (1 << IN2_PIN); OCR2A = v;
+    PORTD |=  (1 << IN3_PIN); PORTD &= ~(1 << IN4_PIN); OCR2B = v;
 }
-void stopper() {
-  digitalWrite(IN1, LOW); digitalWrite(IN2, LOW); analogWrite(ENA, 0);
-  digitalWrite(IN3, LOW); digitalWrite(IN4, LOW); analogWrite(ENB, 0);
+
+void stopper(void) {
+    PORTB &= ~((1 << IN1_PIN) | (1 << IN2_PIN)); OCR2A = 0;
+    PORTD &= ~((1 << IN3_PIN) | (1 << IN4_PIN)); OCR2B = 0;
 }
