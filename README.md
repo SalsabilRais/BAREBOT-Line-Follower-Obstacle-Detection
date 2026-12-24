@@ -1,8 +1,8 @@
 
-# 🤖 MILOUD
+# 🤖 BAREBOT
 ## Autonomous Line-Following & Obstacle-Detection Robot
 
-MILOUD is an Arduino Uno-based autonomous mobile robot developed as an embedded systems and robotics project.
+BAREBOT is an Arduino Uno-based autonomous mobile robot developed as an embedded systems and robotics project.
 
 The robot combines black-line tracking and obstacle detection to navigate a predefined path.
 
@@ -27,7 +27,7 @@ The robot combines black-line tracking and obstacle detection to navigate a pred
 
 ## 💻 Technologies
 
-- Embedded C/C++
+- Embedded C (AVR_GCC)
 - Arduino IDE
 - Arduino Uno
 - GPIO
@@ -73,7 +73,6 @@ The robot combines black-line tracking and obstacle detection to navigate a pred
 **Salsabil Rais**
 
 Embedded Systems Student  
-Faculty of Sciences and Techniques, Tangier, Morocco.
 
 ## 📌 Project Status
 
