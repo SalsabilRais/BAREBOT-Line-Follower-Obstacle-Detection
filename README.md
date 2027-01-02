@@ -1,16 +1,16 @@
 
 # 🤖 BAREBOT
-## Autonomous Line-Following & Obstacle-Detection Robot
+## Autonomous Line-Following & Obstacle-Avoidance Robot
 
 BAREBOT is an Arduino Uno-based autonomous mobile robot developed as an embedded systems and robotics project.
 
-The robot combines black-line tracking and obstacle detection to navigate a predefined path.
+The robot follows a black line. When an obstacle blocks the way, it is programmed to stop, look for a free side, go around it and find the line again.
 
 ## 🎯 Project Objectives
 
 - Develop an autonomous mobile robotic platform.
 - Implement black-line tracking.
-- Detect obstacles along the robot's path.
+- Detect obstacles along the robot's path and go around them.
 - Control DC motors using sensor readings.
 - Integrate hardware and embedded software.
 
@@ -21,7 +21,8 @@ The robot combines black-line tracking and obstacle detection to navigate a pred
 - DC geared motors
 - Four-wheel robot chassis
 - Line-tracking sensors: IR sensor
-- Obstacle detection sensor:HC-SR04
+- Obstacle detection sensor: HC-SR04
+- Servo motor (turns the sensor to check each side)
 - Battery power supply
 - Breadboard and connecting wires
 
@@ -39,9 +40,10 @@ The robot combines black-line tracking and obstacle detection to navigate a pred
 ## 🚀 Main Functionalities
 
 1. Black-line detection and tracking.
-2. Obstacle detection.
-3. Sensor-based motor control.
-4. Autonomous navigation logic.
+2. Obstacle detection: the robot stops when an obstacle is 20 cm away or closer.
+3. Obstacle avoidance: it checks the right side, then the left, and goes around on the first free side. If both are blocked, it stops.
+4. Sensor-based motor control.
+5. Autonomous navigation logic.
 
 
 
@@ -65,7 +67,7 @@ The robot combines black-line tracking and obstacle detection to navigate a pred
 </p>
 
 <p align="center">
-  <em>BAREBOT — Autonomous Line-Following and Obstacle-Detection Robot based on Arduino Uno.</em>
+  <em>BAREBOT — Autonomous Line-Following and Obstacle-Avoidance Robot based on Arduino Uno.</em>
 </p>
 
 ## 👩‍💻 Developer
