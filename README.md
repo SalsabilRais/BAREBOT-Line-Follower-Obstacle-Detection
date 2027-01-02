@@ -49,23 +49,23 @@ The robot combines black-line tracking and obstacle detection to navigate a pred
 ## 📸 Project Gallery
 
 <p align="center">
-  <img src="./miloud-robot.jpeg"
-       alt="MILOUD autonomous robot prototype"
+  <img src="./BAREBOT-robot.jpeg"
+       alt="BAREBOT autonomous robot prototype"
        width="48%">
 
-  <img src="./miloud-test.jpeg"
-       alt="MILOUD during testing"
+  <img src="./BAREBOT-test.jpeg"
+       alt="BAREBOT during testing"
        width="48%">
 </p>
 
 <p align="center">
-  <img src="./milouud_robot.jpeg"
-       alt="MILOUD robot with Arduino Uno, motor driver and sensors"
+  <img src="./BAREBOT.png"
+       alt="BAREBOT robot with Arduino Uno, motor driver and sensors"
        width="55%">
 </p>
 
 <p align="center">
-  <em>MILOUD — Autonomous Line-Following and Obstacle-Detection Robot based on Arduino Uno.</em>
+  <em>BAREBOT — Autonomous Line-Following and Obstacle-Detection Robot based on Arduino Uno.</em>
 </p>
 
 ## 👩‍💻 Developer
